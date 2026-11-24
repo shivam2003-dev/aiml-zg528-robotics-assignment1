@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AIML ZG528 Assignment 1 – Mesh Scout</title>
+<style>
+  @page { size: A4; margin: 13mm 14mm 13mm 14mm; }
+  body { font-family: "Helvetica Neue", Arial, sans-serif; font-size: 9.3pt; line-height: 1.33; color: #111; margin: 0; }
+  h1 { font-size: 14pt; margin: 0 0 2pt; }
+  h2 { font-size: 11pt; margin: 9pt 0 3pt; border-bottom: 0.6pt solid #888; padding-bottom: 1pt; }
+  h3 { font-size: 9.6pt; margin: 6pt 0 2pt; }
+  p { margin: 0 0 4pt; text-align: justify; }
+  ul, ol { margin: 0 0 4pt; padding-left: 14pt; }
+  li { margin-bottom: 2pt; text-align: justify; }
+  table { border-collapse: collapse; margin: 3pt 0 5pt; width: 100%; font-size: 8.6pt; }
+  th, td { border: 0.5pt solid #999; padding: 2pt 4pt; text-align: left; vertical-align: top; }
+  th { background: #eee; }
+  td.n, th.n { text-align: right; }
+  .meta { font-size: 8.8pt; color: #333; margin-bottom: 3pt; }
+  figure { margin: 4pt 0 5pt; text-align: center; break-inside: avoid; }
+  figure img { max-width: 100%; }
+  figcaption { font-size: 8.2pt; color: #333; margin-top: 1pt; text-align: left; }
+  pre { font-family: Menlo, Consolas, monospace; font-size: 6.9pt; line-height: 1.25; background: #f4f4f4;
+        border: 0.5pt solid #bbb; padding: 3pt 5pt; margin: 3pt 0 5pt; white-space: pre; overflow: hidden; }
+  .two { display: flex; gap: 8pt; align-items: flex-start; break-inside: avoid; }
+  .two > * { flex: 1; }
+</style>
+</head>
+<body>
+
+<h1>Mesh Scout: a drone that checks a flagged smart-meter node before a crew is sent</h1>
+<div class="meta">AIML ZG528 – AI and ML for Robotics · Assignment 1, Part A · Chosen combination: <b>M1 Velocity motion model + S4 Feature-based sensor model</b></div>
+<table>
+  <tr><th>Group member</th><th>BITS ID</th><th>Group member</th><th>BITS ID</th></tr>
+  <tr><td>Shivam Kumar</td><td>&lt;BITS ID&gt;</td><td>&lt;member 2&gt;</td><td>&lt;BITS ID&gt;</td></tr>
+</table>
+
+<h2>1. Robot system description</h2>
+<h3>(a) Robot, function and environment</h3>
+<p>Smart electricity meters on a low-voltage feeder report through an RF mesh: each meter relays its neighbours' data towards a gateway. The utility's network management system (NMS) records where every meter node is installed and tracks its link quality. When a node's service level drops, the normal response is a field visit, and the crew often arrives without knowing whether the fault is the radio path, the antenna, the meter or the supply. <b>Mesh Scout</b> is a small quadrotor that the NMS dispatches first. It flies the feeder lane at roof-edge height, listens to the mesh with the same radio the meters use, and reports how the link really looks at the flagged node. The environment is a built-up residential lane: 7 m wide, houses on both sides, overhead conductors, gusts funnelled between buildings, and satellite positioning degraded by the buildings. To attribute a reading to the right house the drone has to know its position to better than half the gap between neighbouring meters, which is 8 m in the layout studied here.</p>
+<h3>(b) Sensors</h3>
+<table>
+  <tr><th style="width:16%">Type</th><th style="width:25%">Sensor</th><th>Why it suits this robot</th></tr>
+  <tr><td>Proprioceptive</td><td>Inertial measurement unit (gyroscope and accelerometer)</td><td>Measures the turn rate and tilt the drone actually achieves. The flight controller needs it to hold a commanded speed and turn rate, and it is the only on-board source of heading change, which the radio cannot provide.</td></tr>
+  <tr><td>Proprioceptive</td><td>Rotor speed and battery current telemetry</td><td>Shows how hard the motors are working to hold the commanded velocity. A gust shows up here before it shows up in position, so it tells the estimator when to trust the commands less. It also gives the remaining flight time for the return decision.</td></tr>
+  <tr><td>Exteroceptive</td><td>Mesh radio receiver (node ID and received signal strength, RSSI)</td><td>It is the inspection payload and the localisation sensor at once. Every node broadcasts its ID, and the NMS already holds each node's coordinates, so the landmark map exists before the first flight and no extra hardware is carried.</td></tr>
+  <tr><td>Exteroceptive</td><td>Satellite positioning receiver</td><td>Gives an absolute fix at the lane entrance and in open stretches, which initialises the estimate. Between buildings it is too coarse to separate neighbouring houses, which is why the mesh is used as well.</td></tr>
+</table>
+
+<h2>2. Motion model implementation</h2>
+<h3>(a) Design and justification</h3>
+<ul>
+  <li><b>Why the velocity motion model fits.</b> A quadrotor has no wheels, so there are no encoder counts to feed an odometry model. What is known at every step is the command the flight controller issued: forward speed <i>v</i> and turn rate <i>w</i>. The velocity model takes exactly these as input and treats the achieved velocities as the commanded ones plus Gaussian noise that grows with <i>v</i> and <i>w</i>, plus a small extra heading drift. That matches how gusts act on a drone: the harder it is flown, the further it lands from where the command should have put it.</li>
+  <li><b>Why the feature-based sensor model fits the layout.</b> The lane contains a set of point landmarks whose positions are known and whose identities are transmitted, so the correspondence between a reading and a landmark is never in doubt. That is the case the feature-based model is built for. The measured feature is RSSI, which falls with distance by the log-distance path-loss law, so each reading acts as a noisy range. The model scores a candidate pose by comparing each measured RSSI with the value that pose predicts, with Gaussian noise in decibels.</li>
+  <li><b>Failure condition.</b> The model assumes every node radiates as the path-loss law predicts. If the nearest node is obstructed (a new concrete wall, a metal enclosure fitted over the meter), its signal is weak for a reason the model does not know, and the model explains it the only way it can: by placing the drone further from that node. The node most likely to be obstructed is the one the NMS flagged, so the model is weakest at the spot the mission cares about. A second failure is the thin end of a feeder, where too few nodes are in range to fix a position.</li>
+  <li><b>Discarded alternative: odometry motion model with a lidar likelihood field.</b> Odometry would need wheel encoders the drone does not have, or a camera-based substitute. A likelihood field needs a geometric map of stable surfaces, and at flight height the lane offers awnings, cables, parked vehicles and laundry lines that change daily. Nobody holds such a map, whereas the node map already exists in the NMS. A lidar would also add weight and cost to a robot whose value is that it is cheap to send.</li>
+</ul>
+
+<h3>(b) Effect of uncertainty on motion</h3>
+<p>The flight plan is 45 velocity commands covering 108 m: east along the street, a left turn, then north up a side lane. Figure 1 shows the planned path, one noisy execution of the same commands, and 5000 samples from the motion model at five checkpoints, for calm air and for a gusty lane where every noise term is 2.5 times larger. No sensor correction is applied.</p>
+<figure>
+  <img src="../figures/fig1_motion_uncertainty.png" style="width:100%">
+  <figcaption><b>Figure 1.</b> Velocity motion model without correction. Grey bands are the street and side lane, squares are meter nodes. The sample clouds stretch sideways because heading error turns into cross-track error as the drone flies on.</figcaption>
+</figure>
+<div class="two">
+  <figure style="flex:1.25">
+    <img src="../figures/fig2_spread_growth.png" style="width:100%">
+    <figcaption><b>Figure 2.</b> Position spread of the cloud against distance flown.</figcaption>
+  </figure>
+  <div>
+    <table>
+      <tr><th>At the end of the flight</th><th class="n">Calm air</th><th class="n">Gusty</th></tr>
+      <tr><td>Actual flight vs. plan</td><td class="n">13.3 m</td><td class="n">34.8 m</td></tr>
+      <tr><td>Position spread of cloud</td><td class="n">11.8 m</td><td class="n">27.8 m</td></tr>
+      <tr><td>Heading spread</td><td class="n">14.8°</td><td class="n">36.9°</td></tr>
+      <tr><td>Spread passes 8 m after</td><td class="n">83 m</td><td class="n">40 m</td></tr>
+    </table>
+    <p>Uncertainty grows without limit and faster than linearly, because heading error accumulates and is then multiplied by distance. The lane is 7 m wide, so in both cases the commands alone would take the drone out of it. Commanded velocity is not enough to fly this mission.</p>
+  </div>
+</div>
+
+<h3>Scan evaluation: all nodes clear vs. flagged node obstructed</h3>
+<p>One scan is taken 50 m into the calm-air flight, 6.0 m from node N06, the node the NMS flagged. In scenario A every node radiates as modelled. In scenario B node N06 has 15 dB of extra loss that the model knows nothing about. Both scenarios use the same map and the same noise draw, so the obstruction is the only difference.</p>
+<figure>
+  <img src="../figures/fig3_scan_contrast.png" style="width:70%">
+  <figcaption><b>Figure 3.</b> Top: nodes heard, coloured by how far each measured RSSI is from the predicted value (in standard deviations). Bottom: scan score over candidate positions around the true pose; the dashed line bounds the region within 3 nats of the best score, roughly a 95% region.</figcaption>
+</figure>
+<table>
+  <tr><th>Single scan, scored at the true pose</th><th class="n">A: clear</th><th class="n">B: N06 obstructed</th><th class="n">Shift</th></tr>
+  <tr><td>Nodes heard</td><td class="n">16</td><td class="n">16</td><td class="n">0</td></tr>
+  <tr><td>Scan log-likelihood</td><td class="n">−44.9</td><td class="n">−51.5</td><td class="n">−6.6 nats (770 times less likely)</td></tr>
+  <tr><td>Log-likelihood per node</td><td class="n">−2.80</td><td class="n">−3.22</td><td class="n">−0.42</td></tr>
+  <tr><td>Residual of N06</td><td class="n">+0.1 sigma</td><td class="n">−3.6 sigma</td><td class="n">−3.7 sigma</td></tr>
+  <tr><td>Error of best-scoring position</td><td class="n">3.4 m</td><td class="n">10.2 m</td><td class="n">moves 7.2 m</td></tr>
+</table>
+<p>A single scan depends on one noise draw, so the same pose was scanned 300 times with fresh noise (table below). The trials were also run with a robust variant of the model that mixes a 10% uniform term into each node's likelihood, a standard way to limit the influence of one bad reading.</p>
+<table>
+  <tr><th>300 scans at the same pose</th><th class="n">Median error</th><th class="n">RMS error</th><th class="n">Mean pull away from N06</th></tr>
+  <tr><td>Plain model, A: clear</td><td class="n">2.5 m</td><td class="n">3.6 m</td><td class="n">0.2 m</td></tr>
+  <tr><td>Plain model, B: obstructed</td><td class="n">9.2 m</td><td class="n">11.2 m</td><td class="n">5.2 m</td></tr>
+  <tr><td>Robust model, A: clear</td><td class="n">2.5 m</td><td class="n">3.8 m</td><td class="n">0.2 m</td></tr>
+  <tr><td>Robust model, B: obstructed</td><td class="n">7.5 m</td><td class="n">10.3 m</td><td class="n">4.3 m</td></tr>
+</table>
+
+<h3>Does the outcome agree with the analysis in 2(a)?</h3>
+<p><b>It agrees on direction and was worse than expected in size.</b> As predicted, the obstruction lowers the scan probability and the model moves the drone away from the obstructed node. Three things were not anticipated:</p>
+<ol>
+  <li><b>The probability metric understates the damage.</b> The scan score drops by 6.6 nats, a modest change that a filter would not treat as an alarm, while the position error triples from 3.6 m to 11.2 m RMS. The clearer signal is per node: N06 reads 3.6 sigma weaker than predicted while every other node stays within about 1 sigma.</li>
+  <li><b>The robust model barely helps</b> (10.3 m against 11.2 m). The path-loss curve is steep close to a node and flat far away, so near nodes carry most of the position information. Down-weighting the obstructed near node leaves only far nodes, which constrain range poorly.</li>
+  <li><b>The filter becomes confidently wrong.</b> When the motion-model cloud at the scan pose is weighted with the scan (Figure 4), the clear scan cuts the estimate error from 4.0 m to 1.1 m. The obstructed scan leaves it at 4.4 m, slightly worse than motion alone, while shrinking the reported spread from 4.7 m to 2.6 m.</li>
+</ol>
+<div class="two">
+  <figure style="flex:1.5">
+    <img src="../figures/fig4_measurement_update.png" style="width:100%">
+    <figcaption><b>Figure 4.</b> Motion-model cloud at the scan pose (grey) and the particles that keep the highest weight after each scan (red).</figcaption>
+  </figure>
+  <div>
+    <table>
+      <tr><th>At the scan pose</th><th class="n">Estimate error</th><th class="n">Spread</th></tr>
+      <tr><td>Motion model only</td><td class="n">4.0 m</td><td class="n">4.7 m</td></tr>
+      <tr><td>+ scan A (clear)</td><td class="n">1.1 m</td><td class="n">2.1 m</td></tr>
+      <tr><td>+ scan B (obstructed)</td><td class="n">4.4 m</td><td class="n">2.6 m</td></tr>
+    </table>
+    <p>The second failure condition was also confirmed. At the end of the side lane only 6 nodes are in range and the 95% region radius is 12.1 m, against 5.6 m mid-street with 15 nodes.</p>
+  </div>
+</div>
+<p><b>Limits of this study.</b> Flight is modelled in 2D at constant height. RSSI is simulated with assumed parameters (path-loss exponent 2.7, 4 dB noise) that have not been calibrated in a real lane. Wind is modelled as zero-mean noise, although a steady wind adds a bias. The sensor model carries no heading information.</p>
+
+<h2>3. Workplace evaluation</h2>
+<ol>
+  <li><b>Performance.</b> With a clear radio path one mesh scan fixes position to 3.6 m RMS, inside the 8 m needed to tie a reading to the right house, and that error does not grow with distance, whereas commands alone exceed 8 m after 83 m in calm air and 40 m in gusts.</li>
+  <li><b>Where it breaks.</b> Accuracy collapses to about 11 m when the nearest node is obstructed and to a 12 m region at the thin end of a feeder, which are the two places a flagged node is most likely to be, so the per-node residual should be reported as the diagnostic and that node left out of the position fix.</li>
+  <li><b>Safety.</b> A 3.6 m position error in a 7 m lane cannot keep a drone clear of walls and conductors, so this pairing may be used to label measurements but never for collision avoidance, which needs its own obstacle sensing, a geofence and a flight height above the roofline.</li>
+  <li><b>Productivity.</b> The crew receives a measurement before it leaves: a node heard far weaker than its distance predicts points to the radio path or antenna, while a node not heard at all points to the meter or supply, so the right person and parts go on the first visit.</li>
+  <li><b>Readiness.</b> Every figure here comes from simulation with assumed radio parameters, so the next step before any field use is to measure path loss and its spread in a real lane and rerun the same notebook with those values.</li>
+</ol>
+
+<h2>Code and simulation output</h2>
+<p>Notebook: <code>Assignment1_MeshScout.ipynb</code> (Python, NumPy, Matplotlib; fixed seeds; runs top to bottom on Google Colab). Each model is a separate function or class: <code>sample_motion_model_velocity</code>, <code>take_reading</code>, <code>FeatureModel</code>, <code>score_surface</code>, <code>repeated_trials</code>, <code>measurement_update</code>. Output of the scan-evaluation cells:</p>
+<pre>scan pose (x, y) = [59.  16.2], flagged node N06 is 6.0 m away
+scenario               nodes heard   log-lik  per node   residual of N06  best position error  95% region radius
+A: all nodes clear              16     -44.9     -2.80           0.1 sigma                3.4 m              5.3 m
+B: N06 obstructed               16     -51.5     -3.22          -3.6 sigma               10.2 m              6.4 m
+shift A -> B: log-likelihood -6.6 nats (scan is e^7 = 770 times less likely), best position moves 7.2 m
+
+model    scenario             nodes heard  median error  RMS error   mean pull away from N06   mean residual of N06
+plain    A: all nodes clear          12.9         2.5 m      3.6 m                     0.2 m             -0.1 sigma
+plain    B: N06 obstructed           12.8         9.2 m     11.2 m                     5.2 m             -3.8 sigma
+robust   A: all nodes clear          12.9         2.5 m      3.8 m                     0.2 m             -0.1 sigma
+robust   B: N06 obstructed           12.8         7.5 m     10.3 m                     4.3 m             -3.8 sigma</pre>
+
+</body>
+</html>
